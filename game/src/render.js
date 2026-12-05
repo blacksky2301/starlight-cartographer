@@ -43,6 +43,7 @@ export function drawGame(ctx, state, w, h, nowMs) {
   // Edge arrows live in screen space, after the world transform is undone.
   drawEdgeArrows(ctx, state, cam, w, h);
   drawHud(ctx, state, w);
+  if (state.phase === 'playing' || state.phase === 'paused') drawObjective(ctx, state);
   drawPlanetChips(ctx, state, w);
   drawLog(ctx, state, w, h);
   drawSurveyBar(ctx, state, cam, w, h);
@@ -73,15 +74,29 @@ function drawStars(ctx, state, cam, w, h, nowMs) {
     ctx.beginPath();
     ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
     ctx.fill();
+    // The brightest few wear a cross sparkle, so the sky has depth cues.
+    if (s.r > 1.95) {
+      ctx.globalAlpha = tw * 0.5;
+      ctx.strokeStyle = s.warm ? '#ffe9c4' : '#dfe9ff';
+      ctx.lineWidth = 1;
+      const L = s.r * 4.2;
+      ctx.beginPath();
+      ctx.moveTo(sx - L, sy);
+      ctx.lineTo(sx + L, sy);
+      ctx.moveTo(sx, sy - L);
+      ctx.lineTo(sx, sy + L);
+      ctx.stroke();
+    }
   }
   ctx.globalAlpha = 1;
 }
 
 function drawNebulae(ctx) {
   const blobs = [
-    { x: 1500, y: 700, r: 520, c: 'rgba(64, 48, 140, 0.10)' },
-    { x: 700, y: 1700, r: 460, c: 'rgba(20, 90, 110, 0.10)' },
-    { x: 2700, y: 300, r: 420, c: 'rgba(140, 60, 60, 0.08)' },
+    { x: 1500, y: 700, r: 520, c: 'rgba(84, 62, 170, 0.17)' },
+    { x: 700, y: 1700, r: 460, c: 'rgba(24, 110, 135, 0.16)' },
+    { x: 2700, y: 300, r: 420, c: 'rgba(170, 72, 66, 0.13)' },
+    { x: 2350, y: 1650, r: 480, c: 'rgba(30, 80, 150, 0.13)' },
   ];
   for (const b of blobs) {
     const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
@@ -361,19 +376,45 @@ function drawAsteroid(ctx, rock) {
   ctx.save();
   ctx.translate(rock.x, rock.y);
   ctx.rotate(rock.rot);
-  ctx.fillStyle = `rgb(${Math.floor(120 * rock.shade)}, ${Math.floor(108 * rock.shade)}, ${Math.floor(96 * rock.shade)})`;
-  ctx.strokeStyle = 'rgba(220, 200, 180, 0.35)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  for (let i = 0; i < rock.verts.length; i++) {
-    const v = rock.verts[i];
-    const px = Math.cos(v.a) * rock.radius * v.d;
-    const py = Math.sin(v.a) * rock.radius * v.d;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
+  const path = () => {
+    ctx.beginPath();
+    for (let i = 0; i < rock.verts.length; i++) {
+      const v = rock.verts[i];
+      const px = Math.cos(v.a) * rock.radius * v.d;
+      const py = Math.sin(v.a) * rock.radius * v.d;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+  // Lit from the upper left, dark belly below: a rock with mass, not a
+  // flat tan blob pasted over whatever it drifts across.
+  const g = ctx.createRadialGradient(
+    -rock.radius * 0.45, -rock.radius * 0.5, rock.radius * 0.15,
+    0, 0, rock.radius * 1.25,
+  );
+  const s = rock.shade;
+  g.addColorStop(0, `rgb(${Math.floor(168 * s)}, ${Math.floor(148 * s)}, ${Math.floor(128 * s)})`);
+  g.addColorStop(0.55, `rgb(${Math.floor(104 * s)}, ${Math.floor(92 * s)}, ${Math.floor(80 * s)})`);
+  g.addColorStop(1, `rgb(${Math.floor(52 * s)}, ${Math.floor(46 * s)}, ${Math.floor(42 * s)})`);
+  path();
+  ctx.fillStyle = g;
   ctx.fill();
+  ctx.save();
+  path();
+  ctx.clip();
+  ctx.fillStyle = 'rgba(30, 24, 20, 0.45)';
+  const rnd = mulberry32(Math.floor(rock.x * 7 + rock.y * 13));
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.arc((rnd() - 0.5) * rock.radius * 1.1, (rnd() - 0.5) * rock.radius * 1.1,
+      2.5 + rnd() * rock.radius * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  path();
+  ctx.strokeStyle = 'rgba(235, 214, 190, 0.5)';
+  ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.restore();
 }
@@ -410,6 +451,7 @@ function drawShip(ctx, state, nowMs) {
   ctx.save();
   ctx.translate(ship.x, ship.y);
   ctx.rotate(ship.angle);
+  ctx.scale(1.18, 1.18);
   if (ship.thrusting) {
     const flick = 16 + 7 * Math.sin(nowMs / 38) + 4 * Math.sin(nowMs / 13);
     const flame = ctx.createLinearGradient(-12, 0, -12 - flick, 0);
@@ -531,6 +573,42 @@ function drawHud(ctx, state, w) {
   ctx.fillText(state.waypoint ? 'AUTOPILOT ENGAGED' : 'WASD THRUST · CLICK TO FLY', w - 16, 40);
 }
 
+// The mission in one line, always on screen while flying: what to do,
+// and which world is next (the autopilot's target, else the nearest
+// uncharted planet, else home).
+function drawObjective(ctx, state) {
+  let next = null;
+  if (state.waypoint) {
+    next = PLANETS.find((p, i) => !state.surveyed[i]
+      && dist(p.x, p.y, state.waypoint.x, state.waypoint.y) < 200) || null;
+  }
+  if (!next) {
+    let best = Infinity;
+    PLANETS.forEach((p, i) => {
+      if (state.surveyed[i]) return;
+      const d = dist(p.x, p.y, state.ship.x, state.ship.y);
+      if (d < best) { best = d; next = p; }
+    });
+  }
+  const text = next
+    ? `OBJECTIVE  Chart 6 worlds, then dock home  ·  Next: ${next.name}`
+    : 'OBJECTIVE  All 6 charted — dock at Solace Anchorage';
+  ctx.font = `bold 12px ${FONT}`;
+  const tw = ctx.measureText(text).width;
+  ctx.fillStyle = 'rgba(4, 8, 18, 0.72)';
+  ctx.strokeStyle = 'rgba(255, 209, 102, 0.4)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(14, 54, tw + 24, 26, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('OBJECTIVE', 26, 71);
+  ctx.fillStyle = '#e8f2ff';
+  ctx.fillText(text.slice('OBJECTIVE'.length), 26 + ctx.measureText('OBJECTIVE').width, 71);
+}
+
 function drawPlanetChips(ctx, state, w) {
   const x = w - 196;
   let y = 58;
@@ -583,7 +661,8 @@ function drawSurveyBar(ctx, state, cam, w, h) {
   ctx.fillText(`SURVEYING ${p.name.toUpperCase()} ${Math.floor(state.surveyProgress * 100)}%`, bx + bw / 2, by - 4);
   ctx.fillStyle = 'rgba(255,255,255,0.16)';
   ctx.fillRect(bx, by + 2, bw, 9);
-  ctx.fillStyle = '#59e6ff';
+  // The fill wears the target world's colour, tying bar to planet.
+  ctx.fillStyle = p.color;
   ctx.fillRect(bx, by + 2, bw * clamp(state.surveyProgress, 0, 1), 9);
 }
 
@@ -594,25 +673,65 @@ function dim(ctx, w, h, alpha) {
 }
 
 function drawTitle(ctx, w, h, nowMs) {
-  dim(ctx, w, h, 0.55);
+  dim(ctx, w, h, 0.42);
+  // A briefing panel over the live system: the whole game — name, goal,
+  // loop, controls — readable in one glance, world still burning around it.
+  const pw = Math.min(760, w - 80);
+  const ph = 356;
+  const px = (w - pw) / 2;
+  const py = (h - ph) / 2;
+  ctx.fillStyle = 'rgba(5, 10, 24, 0.94)';
+  ctx.strokeStyle = 'rgba(140, 220, 255, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, ph, 14);
+  ctx.fill();
+  ctx.stroke();
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd166';
-  ctx.font = `bold 44px ${FONT}`;
-  ctx.fillText('STARLIGHT', w / 2, h / 2 - 84);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText('CARTOGRAPHER', w / 2, h / 2 - 36);
   ctx.fillStyle = '#8cdcff';
+  ctx.font = `bold 12px ${FONT}`;
+  ctx.fillText('S U R V E Y   S H I P   K E S T R E L   ·   T H E   V E Y L A   R E A C H', w / 2, py + 36);
+  ctx.fillStyle = '#ffd166';
+  ctx.font = `bold 41px ${FONT}`;
+  ctx.fillText('STARLIGHT CARTOGRAPHER', w / 2, py + 82);
+  ctx.fillStyle = '#e8f2ff';
   ctx.font = `15px ${FONT}`;
-  ctx.fillText('Chart six uncharted worlds of the Veyla Reach — then dock home before 08:00.', w / 2, h / 2 + 2);
+  ctx.fillText('Chart six uncharted worlds — then dock home before the 08:00 window closes.', w / 2, py + 112);
+  // The loop in four chips: explore, survey, survive, win.
+  const chips = [
+    ['EXPLORE', 'WASD thrust, or click', 'a world to autopilot.'],
+    ['SURVEY', 'Hold E beside a world', 'to chart it and log', 'its discovery.'],
+    ['SURVIVE', 'Mind fuel, Veyla’s flare', 'and the asteroid belt.'],
+    ['WIN', 'Chart all 6 worlds,', 'then dock at Solace', 'Anchorage.'],
+  ];
+  const cw = (pw - 56) / 4;
+  chips.forEach((chip, i) => {
+    const cx = px + 20 + i * (cw + 5);
+    const cy = py + 132;
+    ctx.fillStyle = 'rgba(20, 34, 64, 0.75)';
+    ctx.strokeStyle = 'rgba(140, 220, 255, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, cw, 92, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    ctx.font = `bold 12px ${FONT}`;
+    ctx.fillText(chip[0], cx + cw / 2, cy + 22);
+    ctx.fillStyle = '#c7d6ea';
+    ctx.font = `11px ${FONT}`;
+    chip.slice(1).forEach((line, j) => ctx.fillText(line, cx + cw / 2, cy + 42 + j * 15));
+  });
   ctx.fillStyle = '#c7d6ea';
   ctx.font = `13px ${FONT}`;
-  ctx.fillText('WASD / ARROWS thrust   ·   CLICK autopilot   ·   Hold E to survey   ·   P pause   ·   R restart   ·   M mute', w / 2, h / 2 + 34);
+  ctx.fillText('WASD / ARROWS thrust  ·  CLICK autopilot  ·  Hold E survey  ·  P pause  ·  R restart  ·  M mute', w / 2, py + 252);
   ctx.fillStyle = '#9fb2cc';
-  ctx.fillText('Fuel pods refuel +30  ·  The star’s flare burns hull  ·  The belt between Hollowspire and Verdant Hollow bites', w / 2, h / 2 + 58);
-  const blink = 0.55 + 0.45 * Math.sin(nowMs / 350);
-  ctx.fillStyle = `rgba(255, 209, 102, ${blink})`;
-  ctx.font = `bold 16px ${FONT}`;
-  ctx.fillText('— CLICK OR PRESS ENTER TO LAUNCH —', w / 2, h / 2 + 96);
+  ctx.font = `12px ${FONT}`;
+  ctx.fillText('Fuel pods +30  ·  The flare ring burns hull  ·  The belt bites past Hollowspire', w / 2, py + 274);
+  const blink = 0.65 + 0.35 * Math.sin(nowMs / 350);
+  ctx.fillStyle = `rgba(89, 227, 145, ${blink})`;
+  ctx.font = `bold 17px ${FONT}`;
+  ctx.fillText('— CLICK OR PRESS ENTER TO LAUNCH —', w / 2, py + 316);
 }
 
 function drawPaused(ctx, w, h) {
@@ -627,18 +746,31 @@ function drawPaused(ctx, w, h) {
 }
 
 function drawEnd(ctx, state, w, h, nowMs) {
-  dim(ctx, w, h, 0.6);
+  dim(ctx, w, h, 0.45);
   const won = state.phase === 'won';
+  // Same briefing panel as the title card, so the score breakdown reads
+  // clean over the station rings behind it.
+  const pw = Math.min(680, w - 80);
+  const ph = 300;
+  const px = (w - pw) / 2;
+  const py = (h - ph) / 2;
+  ctx.fillStyle = 'rgba(5, 10, 24, 0.92)';
+  ctx.strokeStyle = won ? 'rgba(89, 227, 145, 0.4)' : 'rgba(255, 122, 122, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, ph, 14);
+  ctx.fill();
+  ctx.stroke();
   ctx.textAlign = 'center';
   ctx.fillStyle = won ? '#59e391' : '#ff7a7a';
   ctx.font = `bold 38px ${FONT}`;
-  ctx.fillText(won ? 'CHART COMPLETE' : 'MISSION LOST', w / 2, h / 2 - 78);
+  ctx.fillText(won ? 'CHART COMPLETE' : 'MISSION LOST', w / 2, py + 62);
   ctx.fillStyle = '#ffffff';
   ctx.font = `15px ${FONT}`;
   if (won) {
-    ctx.fillText('All six worlds charted. The Kestrel is home at Solace Anchorage.', w / 2, h / 2 - 44);
+    ctx.fillText('All six worlds charted. The Kestrel is home at Solace Anchorage.', w / 2, py + 96);
   } else {
-    ctx.fillText(state.loseReason, w / 2, h / 2 - 44);
+    ctx.fillText(state.loseReason, w / 2, py + 96);
   }
   ctx.fillStyle = '#c7d6ea';
   ctx.font = `14px ${FONT}`;
@@ -647,11 +779,13 @@ function drawEnd(ctx, state, w, h, nowMs) {
     won
       ? `TIME BONUS +${Math.floor(Math.max(0, MISSION_SECONDS - state.time) / 4)}   ·   HULL BONUS +${Math.floor(state.hull / 2)}`
       : `HULL ${Math.ceil(state.hull)}   ·   FUEL ${Math.ceil(state.fuel)}`,
-    `FINAL SCORE  ${state.score}`,
   ];
-  lines.forEach((line, i) => ctx.fillText(line, w / 2, h / 2 - 8 + i * 24));
-  const blink = 0.55 + 0.45 * Math.sin(nowMs / 350);
-  ctx.fillStyle = `rgba(255, 209, 102, ${blink})`;
+  lines.forEach((line, i) => ctx.fillText(line, w / 2, py + 132 + i * 26));
+  ctx.fillStyle = '#ffd166';
+  ctx.font = `bold 22px ${FONT}`;
+  ctx.fillText(`FINAL SCORE  ${state.score}`, w / 2, py + 204);
+  const blink = 0.65 + 0.35 * Math.sin(nowMs / 350);
+  ctx.fillStyle = `rgba(89, 227, 145, ${blink})`;
   ctx.font = `bold 14px ${FONT}`;
-  ctx.fillText('Press R to fly again', w / 2, h / 2 + 112);
+  ctx.fillText('Press R to fly again', w / 2, py + 248);
 }

@@ -42,54 +42,53 @@ function shotState(kind) {
   };
   const discoveryLine = (i) =>
     `${PLANETS[i].resource[1]} ${PLANETS[i].name} charted: ${PLANETS[i].discovery} (+${BALANCE.cargoUnitsPerSurvey} ${PLANETS[i].resource[0]})`;
-  if (kind === 'start') {
+  if (kind === 'cover') {
+    // The title card is the cover: name, mission, controls over the live
+    // system — Veyla burning at the left edge, the station behind the
+    // panel, the Kestrel lit and ready at the launch point.
     s.phase = 'title';
+    s.ship.thrusting = true;
     return s;
   }
-  if (kind === 'cover') {
-    // Mid-voyage between Tideglass and Hollowspire, three worlds charted,
-    // engines lit, waypoint set on the next planet, log full.
-    [0, 1, 2].forEach(mark);
-    s.score = 540;
-    s.ship.x = 1700;
-    s.ship.y = 380;
-    s.ship.vx = 190;
-    s.ship.vy = 12;
-    s.ship.angle = 0;
+  if (kind === 'start') {
+    // Seconds after launch, climbing toward Emberfall: autopilot course
+    // set, objective pill up, the first world filling the top of frame.
+    s.ship.x = 660;
+    s.ship.y = 450;
+    s.ship.vx = -180;
+    s.ship.vy = -55;
+    s.ship.angle = Math.atan2(PLANETS[0].y - 450, PLANETS[0].x - 660);
     s.ship.thrusting = true;
-    s.waypoint = { x: PLANETS[2].x, y: PLANETS[2].y };
-    s.fuel = 64;
-    s.hull = 92;
-    s.time = 212;
+    s.waypoint = { x: PLANETS[0].x, y: PLANETS[0].y };
+    s.fuel = 94;
+    s.hull = 100;
+    s.time = 26;
     s.log = [
       'Solace Anchorage: chart all 6 planets, then dock home.',
-      discoveryLine(0),
-      discoveryLine(1),
-      discoveryLine(2),
+      'Course plotted for Emberfall. Hold E near a world to survey it.',
     ];
     return s;
   }
   if (kind === 'harvest') {
-    // Parked in survey range, off Verdant Hollow's left shoulder so the
-    // whole planet and its label stay inside the frame.
-    [0, 1, 2].forEach(mark);
-    s.score = 540;
-    const p = PLANETS[3];
+    // Parked in survey range off Frostmere's left shoulder, four worlds
+    // already charted. No belt rocks here to muddy the planet's face.
+    [0, 1, 2, 3].forEach(mark);
+    s.score = 720;
+    const p = PLANETS[4];
     s.ship.x = p.x - p.radius - 60;
     s.ship.y = p.y;
     s.ship.vx = 0;
     s.ship.vy = 0;
     s.ship.angle = 0;
-    s.surveyTarget = 3;
+    s.surveyTarget = 4;
     s.surveyProgress = 0.55;
-    s.fuel = 58;
-    s.hull = 88;
-    s.time = 300;
+    s.fuel = 52;
+    s.hull = 84;
+    s.time = 330;
     s.log = [
-      'Solace Anchorage: chart all 6 planets, then dock home.',
-      discoveryLine(0),
       discoveryLine(1),
       discoveryLine(2),
+      discoveryLine(3),
     ];
     return s;
   }
