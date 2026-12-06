@@ -52,12 +52,13 @@ function shotState(kind) {
   }
   if (kind === 'start') {
     // Seconds after launch, climbing toward Emberfall: autopilot course
-    // set, objective pill up, the first world filling the top of frame.
-    s.ship.x = 660;
-    s.ship.y = 450;
+    // set, objective pill up, the Kestrel under thrust with the dashed
+    // course running to the first world, hero-sized in frame.
+    s.ship.x = 800;
+    s.ship.y = 500;
     s.ship.vx = -180;
     s.ship.vy = -55;
-    s.ship.angle = Math.atan2(PLANETS[0].y - 450, PLANETS[0].x - 660);
+    s.ship.angle = Math.atan2(PLANETS[0].y - 500, PLANETS[0].x - 800);
     s.ship.thrusting = true;
     s.waypoint = { x: PLANETS[0].x, y: PLANETS[0].y };
     s.fuel = 94;

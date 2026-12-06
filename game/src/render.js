@@ -7,8 +7,8 @@
 // overlays drawn here too. Nothing here changes the state.
 
 import {
-  BALANCE, MISSION_SECONDS, PLANETS, STAR, STATION, WORLD_H, WORLD_W,
-  clamp, dist, formatClock, mulberry32,
+  ASTEROID_REGION, BALANCE, MISSION_SECONDS, PLANETS, STAR, STATION,
+  WORLD_H, WORLD_W, clamp, dist, formatClock, mulberry32,
 } from './data.js';
 import { surveyedCount } from './sim.js';
 
@@ -31,6 +31,7 @@ export function drawGame(ctx, state, w, h, nowMs) {
   ctx.translate(-cam.x, -cam.y);
   drawStars(ctx, state, cam, w, h, nowMs);
   drawNebulae(ctx);
+  drawOrbitGuides(ctx);
   drawFlareRing(ctx, nowMs);
   drawStar(ctx, nowMs);
   for (let i = 0; i < PLANETS.length; i++) drawPlanet(ctx, PLANETS[i], i, state.surveyed[i], nowMs);
@@ -38,14 +39,17 @@ export function drawGame(ctx, state, w, h, nowMs) {
   for (const pod of state.pods) if (!pod.taken) drawPod(ctx, pod, nowMs);
   for (const rock of state.asteroids) drawAsteroid(ctx, rock);
   drawWaypoint(ctx, state, nowMs);
+  drawSurveyBeam(ctx, state, nowMs);
   drawShip(ctx, state, nowMs);
   ctx.restore();
   // Edge arrows live in screen space, after the world transform is undone.
   drawEdgeArrows(ctx, state, cam, w, h);
   drawHud(ctx, state, w);
   if (state.phase === 'playing' || state.phase === 'paused') drawObjective(ctx, state);
-  drawPlanetChips(ctx, state, w);
-  drawLog(ctx, state, w, h);
+  drawChartPanel(ctx, state, w, nowMs);
+  // The log belongs to flight. Title and end panels carry their own
+  // summary, so log lines never peek out from behind them.
+  if (state.phase === 'playing' || state.phase === 'paused') drawLog(ctx, state, w, h);
   drawSurveyBar(ctx, state, cam, w, h);
   if (state.phase === 'title') drawTitle(ctx, w, h, nowMs);
   if (state.phase === 'paused') drawPaused(ctx, w, h);
@@ -122,6 +126,21 @@ function drawFlareRing(ctx, nowMs) {
   ctx.font = `11px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.fillText('FLARE ZONE', STAR.x, STAR.y - STAR.flareRadius - 10);
+}
+
+// Faint chart rings at each world's distance from Veyla: the system
+// reads as one mapped place, and empty frame still carries structure.
+function drawOrbitGuides(ctx) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(140, 190, 255, 0.07)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 9]);
+  for (const p of PLANETS) {
+    ctx.beginPath();
+    ctx.arc(STAR.x, STAR.y, dist(STAR.x, STAR.y, p.x, p.y), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawStar(ctx, nowMs) {
@@ -444,6 +463,49 @@ function drawWaypoint(ctx, state, nowMs) {
   ctx.stroke();
 }
 
+// The scan, made visible: a dashed beam from the Kestrel to the world
+// being surveyed, a reticle turning on its limb, and pulses travelling
+// home along the beam as the survey fills.
+function drawSurveyBeam(ctx, state, nowMs) {
+  if (state.surveyTarget < 0 || state.phase !== 'playing') return;
+  const p = PLANETS[state.surveyTarget];
+  const ship = state.ship;
+  ctx.save();
+  ctx.strokeStyle = p.color;
+  ctx.globalAlpha = 0.75;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([7, 6]);
+  ctx.lineDashOffset = -nowMs / 45;
+  ctx.beginPath();
+  ctx.moveTo(ship.x, ship.y);
+  ctx.lineTo(p.x, p.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Pulses run from planet to ship: data coming home.
+  ctx.fillStyle = '#ffffff';
+  for (let i = 0; i < 5; i++) {
+    const t = 1 - ((nowMs / 1100 + i / 5) % 1);
+    const x = ship.x + (p.x - ship.x) * t;
+    const y = ship.y + (p.y - ship.y) * t;
+    ctx.globalAlpha = 0.35 + 0.65 * (1 - t);
+    ctx.beginPath();
+    ctx.arc(x, y, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Reticle brackets on the limb, turning slowly.
+  ctx.globalAlpha = 0.9;
+  ctx.strokeStyle = p.color;
+  ctx.lineWidth = 3;
+  const rr = p.radius + 16;
+  const base = nowMs / 1600;
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rr, base + i * Math.PI / 2, base + i * Math.PI / 2 + 0.55);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 // The Kestrel: a slim dart with swept wings, a cyan canopy, and a flame
 // that flickers whenever the engines are lit.
 function drawShip(ctx, state, nowMs) {
@@ -573,26 +635,38 @@ function drawHud(ctx, state, w) {
   ctx.fillText(state.waypoint ? 'AUTOPILOT ENGAGED' : 'WASD THRUST · CLICK TO FLY', w - 16, 40);
 }
 
-// The mission in one line, always on screen while flying: what to do,
-// and which world is next (the autopilot's target, else the nearest
-// uncharted planet, else home).
-function drawObjective(ctx, state) {
-  let next = null;
+// The next world worth flying to: the autopilot's target when one is
+// set, else the nearest uncharted planet, else null (time to dock).
+function nextPlanet(state) {
   if (state.waypoint) {
-    next = PLANETS.find((p, i) => !state.surveyed[i]
-      && dist(p.x, p.y, state.waypoint.x, state.waypoint.y) < 200) || null;
+    const i = PLANETS.findIndex((p, j) => !state.surveyed[j]
+      && dist(p.x, p.y, state.waypoint.x, state.waypoint.y) < 200);
+    if (i >= 0) return { planet: PLANETS[i], index: i };
   }
-  if (!next) {
-    let best = Infinity;
-    PLANETS.forEach((p, i) => {
-      if (state.surveyed[i]) return;
-      const d = dist(p.x, p.y, state.ship.x, state.ship.y);
-      if (d < best) { best = d; next = p; }
-    });
+  let best = null;
+  let bestD = Infinity;
+  PLANETS.forEach((p, i) => {
+    if (state.surveyed[i]) return;
+    const d = dist(p.x, p.y, state.ship.x, state.ship.y);
+    if (d < bestD) { bestD = d; best = { planet: p, index: i }; }
+  });
+  return best;
+}
+
+// The mission in one line, always on screen while flying: what to do,
+// which world is next, and how far the burn is.
+function drawObjective(ctx, state) {
+  const next = nextPlanet(state);
+  let text;
+  if (next) {
+    const d = Math.max(0, Math.round(
+      dist(state.ship.x, state.ship.y, next.planet.x, next.planet.y) - next.planet.radius));
+    text = `OBJECTIVE  Chart 6 worlds, then dock home  ·  Next: ${next.planet.name} · ${d}m`;
+  } else {
+    const d = Math.max(0, Math.round(
+      dist(state.ship.x, state.ship.y, STATION.x, STATION.y) - STATION.radius));
+    text = `OBJECTIVE  All 6 charted — dock at Solace Anchorage · ${d}m`;
   }
-  const text = next
-    ? `OBJECTIVE  Chart 6 worlds, then dock home  ·  Next: ${next.name}`
-    : 'OBJECTIVE  All 6 charted — dock at Solace Anchorage';
   ctx.font = `bold 12px ${FONT}`;
   const tw = ctx.measureText(text).width;
   ctx.fillStyle = 'rgba(4, 8, 18, 0.72)';
@@ -609,28 +683,132 @@ function drawObjective(ctx, state) {
   ctx.fillText(text.slice('OBJECTIVE'.length), 26 + ctx.measureText('OBJECTIVE').width, 71);
 }
 
-function drawPlanetChips(ctx, state, w) {
-  const x = w - 196;
-  let y = 58;
-  ctx.font = `bold 10px ${FONT}`;
+// The cartographer's chart, always on screen: the whole Veyla Reach
+// in miniature — Veyla and her flare ring, the belt, every world in
+// its colour, home, the Kestrel, and the course laid in. The legend
+// under it is the survey checklist. Exploration you can read at a
+// glance, and going further is a decision the map shows you.
+function drawChartPanel(ctx, state, w, nowMs) {
+  const pw = 196;
+  const ph = 296;
+  const px = w - pw - 16;
+  const py = 58;
+  ctx.save();
+  ctx.fillStyle = 'rgba(4, 8, 18, 0.78)';
+  ctx.strokeStyle = 'rgba(140, 220, 255, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, ph, 8);
+  ctx.fill();
+  ctx.stroke();
   ctx.textAlign = 'left';
-  for (let i = 0; i < PLANETS.length; i++) {
-    const p = PLANETS[i];
-    const done = state.surveyed[i];
-    ctx.fillStyle = 'rgba(4, 8, 18, 0.6)';
-    ctx.fillRect(x, y, 180, 22);
+  ctx.fillStyle = '#8cdcff';
+  ctx.font = `bold 11px ${FONT}`;
+  ctx.fillText('VEYLA CHART', px + 10, py + 18);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText(`${surveyedCount(state)}/6 CHARTED`, px + pw - 10, py + 18);
+  // Map proper: world coordinates scaled into the panel.
+  const mx = px + 10;
+  const my = py + 26;
+  const mw = pw - 20;
+  const mh = mw * WORLD_H / WORLD_W;
+  const sx = (x) => mx + x / WORLD_W * mw;
+  const sy = (y) => my + y / WORLD_H * mh;
+  ctx.fillStyle = 'rgba(10, 18, 38, 0.9)';
+  ctx.fillRect(mx, my, mw, mh);
+  ctx.strokeStyle = 'rgba(140, 220, 255, 0.18)';
+  ctx.strokeRect(mx, my, mw, mh);
+  // The belt, shaded where the rocks bite.
+  ctx.fillStyle = 'rgba(232, 182, 79, 0.13)';
+  ctx.fillRect(sx(ASTEROID_REGION.x0), sy(ASTEROID_REGION.y0),
+    (ASTEROID_REGION.x1 - ASTEROID_REGION.x0) / WORLD_W * mw,
+    (ASTEROID_REGION.y1 - ASTEROID_REGION.y0) / WORLD_H * mh);
+  // Veyla + flare ring.
+  ctx.strokeStyle = 'rgba(255, 120, 60, 0.45)';
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.arc(sx(STAR.x), sy(STAR.y), STAR.flareRadius / WORLD_W * mw, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#ffb347';
+  ctx.beginPath();
+  ctx.arc(sx(STAR.x), sy(STAR.y), 5, 0, Math.PI * 2);
+  ctx.fill();
+  // Course laid in, under the markers.
+  if (state.waypoint) {
+    ctx.strokeStyle = 'rgba(140, 220, 255, 0.65)';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(sx(state.ship.x), sy(state.ship.y));
+    ctx.lineTo(sx(state.waypoint.x), sy(state.waypoint.y));
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // Worlds: colour dot, green ring once charted, pulse on the next.
+  const next = nextPlanet(state);
+  PLANETS.forEach((p, i) => {
+    const x = sx(p.x);
+    const y = sy(p.y);
+    if (next && next.index === i && state.phase !== 'title') {
+      ctx.strokeStyle = `rgba(255, 209, 102, ${0.55 + 0.35 * Math.sin(nowMs / 300)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.fillStyle = p.color;
     ctx.beginPath();
-    ctx.arc(x + 11, y + 11, 5, 0, Math.PI * 2);
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
     ctx.fill();
+    if (state.surveyed[i]) {
+      ctx.strokeStyle = '#59e391';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  });
+  // Home: a cyan diamond. The Kestrel: a white dart on her heading.
+  ctx.fillStyle = '#8fd8ff';
+  ctx.save();
+  ctx.translate(sx(STATION.x), sy(STATION.y));
+  ctx.rotate(Math.PI / 4);
+  ctx.fillRect(-3.5, -3.5, 7, 7);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(sx(state.ship.x), sy(state.ship.y));
+  ctx.rotate(state.ship.angle);
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(6, 0);
+  ctx.lineTo(-4, -3.5);
+  ctx.lineTo(-4, 3.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  // Legend: the checklist, each world with its resource glyph.
+  let ly = my + mh + 16;
+  ctx.font = `bold 10px ${FONT}`;
+  PLANETS.forEach((p, i) => {
+    const done = state.surveyed[i];
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(px + 16, ly - 3, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.textAlign = 'left';
     ctx.fillStyle = done ? '#59e391' : '#ffffff';
-    ctx.fillText(p.name.toUpperCase(), x + 22, y + 14);
+    ctx.fillText(p.name.toUpperCase(), px + 26, ly);
     ctx.textAlign = 'right';
     ctx.fillStyle = done ? '#59e391' : '#7d93b5';
-    ctx.fillText(done ? '✓' : '—', x + 172, y + 14);
-    ctx.textAlign = 'left';
-    y += 26;
-  }
+    ctx.fillText(done ? '✓' : p.resource[1], px + pw - 10, ly);
+    ly += 20;
+  });
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#7d93b5';
+  ctx.font = `9px ${FONT}`;
+  ctx.fillText('◆ HOME   ▸ KESTREL   ▒ BELT', px + 10, py + ph - 9);
+  ctx.restore();
 }
 
 function drawLog(ctx, state, w, h) {
@@ -649,10 +827,11 @@ function drawLog(ctx, state, w, h) {
 function drawSurveyBar(ctx, state, cam, w, h) {
   if (state.surveyTarget < 0 || state.phase !== 'playing') return;
   const p = PLANETS[state.surveyTarget];
-  // Fixed under the HUD bar: always readable, never covering the ship.
+  // Fixed under the objective pill: always readable, never covering
+  // the ship or the objective line.
   const bw = 260;
   const bx = (w - bw) / 2;
-  const by = 58;
+  const by = 100;
   ctx.fillStyle = 'rgba(4, 8, 18, 0.75)';
   ctx.fillRect(bx - 8, by - 18, bw + 16, 40);
   ctx.fillStyle = '#ffffff';
@@ -676,7 +855,7 @@ function drawTitle(ctx, w, h, nowMs) {
   dim(ctx, w, h, 0.42);
   // A briefing panel over the live system: the whole game — name, goal,
   // loop, controls — readable in one glance, world still burning around it.
-  const pw = Math.min(760, w - 80);
+  const pw = Math.min(724, w - 80);
   const ph = 356;
   const px = (w - pw) / 2;
   const py = (h - ph) / 2;
@@ -724,14 +903,29 @@ function drawTitle(ctx, w, h, nowMs) {
   });
   ctx.fillStyle = '#c7d6ea';
   ctx.font = `13px ${FONT}`;
-  ctx.fillText('WASD / ARROWS thrust  ·  CLICK autopilot  ·  Hold E survey  ·  P pause  ·  R restart  ·  M mute', w / 2, py + 252);
+  ctx.fillText('WASD thrust  ·  CLICK autopilot  ·  Hold E survey  ·  P pause  ·  R restart  ·  M mute', w / 2, py + 248);
   ctx.fillStyle = '#9fb2cc';
   ctx.font = `12px ${FONT}`;
-  ctx.fillText('Fuel pods +30  ·  The flare ring burns hull  ·  The belt bites past Hollowspire', w / 2, py + 274);
-  const blink = 0.65 + 0.35 * Math.sin(nowMs / 350);
-  ctx.fillStyle = `rgba(89, 227, 145, ${blink})`;
-  ctx.font = `bold 17px ${FONT}`;
-  ctx.fillText('— CLICK OR PRESS ENTER TO LAUNCH —', w / 2, py + 316);
+  ctx.fillText('Fuel pods +30  ·  The flare ring burns hull  ·  The belt bites past Hollowspire', w / 2, py + 268);
+  // One clear way in: a launch button, not another line of text.
+  const blink = 0.82 + 0.18 * Math.sin(nowMs / 350);
+  const bw = 340;
+  const bh = 40;
+  const bx = w / 2 - bw / 2;
+  const by = py + 284;
+  ctx.fillStyle = `rgba(38, 140, 82, ${blink})`;
+  ctx.strokeStyle = 'rgba(125, 255, 171, 0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, 9);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#eafff1';
+  ctx.font = `bold 16px ${FONT}`;
+  ctx.fillText('▶  LAUNCH THE KESTREL', w / 2, by + 26);
+  ctx.fillStyle = '#7d93b5';
+  ctx.font = `11px ${FONT}`;
+  ctx.fillText('click anywhere or press Enter', w / 2, by + bh + 16);
 }
 
 function drawPaused(ctx, w, h) {
@@ -751,7 +945,7 @@ function drawEnd(ctx, state, w, h, nowMs) {
   // Same briefing panel as the title card, so the score breakdown reads
   // clean over the station rings behind it.
   const pw = Math.min(680, w - 80);
-  const ph = 300;
+  const ph = 324;
   const px = (w - pw) / 2;
   const py = (h - ph) / 2;
   ctx.fillStyle = 'rgba(5, 10, 24, 0.92)';
@@ -781,11 +975,35 @@ function drawEnd(ctx, state, w, h, nowMs) {
       : `HULL ${Math.ceil(state.hull)}   ·   FUEL ${Math.ceil(state.fuel)}`,
   ];
   lines.forEach((line, i) => ctx.fillText(line, w / 2, py + 132 + i * 26));
+  // The chart, finished or not: every world, ticked or still dark.
+  const short = ['EMBER', 'TIDE', 'HOLLOW', 'VERDANT', 'FROST', 'RING'];
+  const cw = 96;
+  const gap = 8;
+  const x0 = w / 2 - (cw * 6 + gap * 5) / 2;
+  PLANETS.forEach((p, i) => {
+    const cx = x0 + i * (cw + gap);
+    const cy = py + 186;
+    const done = state.surveyed[i];
+    ctx.fillStyle = done ? 'rgba(20, 52, 36, 0.85)' : 'rgba(20, 34, 64, 0.6)';
+    ctx.strokeStyle = done ? 'rgba(89, 227, 145, 0.55)' : 'rgba(140, 220, 255, 0.2)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, cw, 40, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(cx + cw / 2, cy + 13, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = done ? '#59e391' : '#7d93b5';
+    ctx.font = `bold 10px ${FONT}`;
+    ctx.fillText(`${short[i]} ${done ? '✓' : '—'}`, cx + cw / 2, cy + 32);
+  });
   ctx.fillStyle = '#ffd166';
-  ctx.font = `bold 22px ${FONT}`;
-  ctx.fillText(`FINAL SCORE  ${state.score}`, w / 2, py + 204);
+  ctx.font = `bold 24px ${FONT}`;
+  ctx.fillText(`FINAL SCORE  ${state.score}`, w / 2, py + 262);
   const blink = 0.65 + 0.35 * Math.sin(nowMs / 350);
   ctx.fillStyle = `rgba(89, 227, 145, ${blink})`;
   ctx.font = `bold 14px ${FONT}`;
-  ctx.fillText('Press R to fly again', w / 2, py + 248);
+  ctx.fillText('Press R to fly again', w / 2, py + 296);
 }

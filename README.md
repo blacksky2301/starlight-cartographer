@@ -13,7 +13,7 @@ A 2D canvas space exploration game for the [make.fun bounty](https://make.fun/bo
 - **Hold E** — survey a planet in range (4 seconds to chart it)
 - **P** — pause · **R** — restart · **M** — mute
 
-Chart all 6 planets, then dock at the station at docking speed. Watch your fuel (thrust drinks, idling sips), your hull (the star's flare burns, the asteroid belt bites), and the clock. Each survey logs a discovery and banks cargo: Ignis Ore, Tideglass Pearls, Spire Alloy, Bloom Spores, Frostmere Ice, Ring Shards.
+The Veyla Chart (top right) maps the whole Reach — star, flare ring, belt, every world, home and the Kestrel — so each route is a decision you can see. Chart all 6 planets, then dock at the station at docking speed. Watch your fuel (thrust drinks, idling sips), your hull (the star's flare burns, the asteroid belt bites), and the clock. Each survey logs a discovery and banks cargo: Ignis Ore, Tideglass Pearls, Spire Alloy, Bloom Spores, Frostmere Ice, Ring Shards.
 
 ## Run it
 
@@ -32,7 +32,7 @@ No build step, no network: `game/` is plain static files and all art and sound a
 - `game/src/render.js` — everything drawn: space, planets, ship, HUD, log, overlays
 - `game/src/audio.js` — synthesised WebAudio: drone, thrust rumble, survey blips
 - `game/src/game.js` — input, the fixed-step loop, deterministic screenshot states
-- `main.ts` — the hand-in program (Node 22): copies `game/` + `screenshots/` to `/output` and writes `dossier.json`
+- `main.ts` — the hand-in program (Node 22): copies `game/` and the screenshots named in `shots.json` to `/output` and writes `dossier.json`
 - `screenshots/` — four real renders of the game (cover, title, surveying, mission complete)
 
 ## License
